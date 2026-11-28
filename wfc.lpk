@@ -15,7 +15,7 @@
     <Description Value="Wave Function Collapse, multi-pass generation, and pattern learning library"/>
     <License Value="MIT"/>
     <Version Minor="1"/>
-    <Files Count="99">
+    <Files Count="100">
       <Item1>
         <Filename Value="wfc_package.pas"/>
         <Type Value="Main Unit"/>
@@ -413,6 +413,10 @@
         <Filename Value="src/wfc_preparation.pas"/>
         <UnitName Value="wfc_preparation"/>
       </Item99>
+      <Item100>
+        <Filename Value="src/wfc_inspect.pas"/>
+        <UnitName Value="wfc_inspect"/>
+      </Item100>
     </Files>
     <UsageOptions>
       <UnitPath Value="$(PkgOutDir)"/>

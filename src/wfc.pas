@@ -908,6 +908,12 @@ type
     FEntries : TGraphEntries;
     FPlanes : TPlanes;
     FWrap: Boolean;
+    FWrapX: Boolean;
+    FWrapY: Boolean;
+    FWrapZ: Boolean;
+    FAxisNameX: String;
+    FAxisNameY: String;
+    FAxisNameZ: String;
     FPasses : TPassList;
     FPassLookup : TPassLookup;
     FCurPass : String;
@@ -1015,7 +1021,8 @@ type
       out AReport: TGraphSolveReport;
       const AObserver: TWfcSolveObserver = nil): Boolean;
     procedure BuildStorage(const AWidth, AHeight, ADepth: TGraphCoordinate;
-      const AWrap: Boolean; out AEntries: TGraphEntries; out APlanes: TPlanes);
+      const AWrapX, AWrapY, AWrapZ: Boolean; out AEntries: TGraphEntries;
+      out APlanes: TPlanes);
     procedure ClearGeneratedValues;
     function GetEntry(const X, Y, Z : TGraphCoordinate): TGraphEntry;
     function CoordToIndex(const X, Y, Z : TGraphCoordinate) : Integer;
@@ -1033,16 +1040,28 @@ type
     function GetSelectionCallback: TValueSelectionCallback;
     function GetSeed: TGraphSeed;
     function GetTotalPassCount: Integer;
+    function GetWrapX: Boolean;
+    function GetWrapY: Boolean;
+    function GetWrapZ: Boolean;
+    function GetAxisNameX: String;
+    function GetAxisNameY: String;
+    function GetAxisNameZ: String;
     function InBounds(const AIndex : Integer) : Boolean;
     procedure LinkNeighbors;
     procedure LinkNeighborsFor(const AEntries: TGraphEntries;
-      const ADimension: TDimension; const AWrap: Boolean);
+      const ADimension: TDimension; const AWrapX, AWrapY, AWrapZ: Boolean);
     procedure SetInvalidStateCallback(const AValue: TInvalidStateCallback);
     procedure SetMode(const AValue: TGraphRunMode);
     procedure SetPass(const AValue: String);
     procedure SetSelectionCallback(const AValue: TValueSelectionCallback);
     procedure SetSeed(const AValue: TGraphSeed);
     procedure SetWrapNeighbors(const AValue: Boolean);
+    procedure SetWrapX(const AValue: Boolean);
+    procedure SetWrapY(const AValue: Boolean);
+    procedure SetWrapZ(const AValue: Boolean);
+    procedure SetAxisNameX(const AValue: String);
+    procedure SetAxisNameY(const AValue: String);
+    procedure SetAxisNameZ(const AValue: String);
     procedure CopyValuesFrom(const ASource: TGraph);
     procedure ValidateCurrentEntryDomains(const AOperation: String);
     procedure ValidateDeniedRuleState(const AOperation: String);
@@ -1125,6 +1144,17 @@ type
       to be done before accessing member variables
     *)
     property WrapNeighbors : Boolean read FWrap write SetWrapNeighbors default True;
+    //Per-axis boundary wrapping. Setting WrapNeighbors updates all three axes;
+    //setting individual axes enables cylindrical/open-vs-cyclic topologies
+    //(for example cyclic X time with bounded Y roles and Z effects).
+    property WrapX : Boolean read GetWrapX write SetWrapX default True;
+    property WrapY : Boolean read GetWrapY write SetWrapY default True;
+    property WrapZ : Boolean read GetWrapZ write SetWrapZ default True;
+    //Optional semantic axis labels (default 'x', 'y', 'z') for generic
+    //multi-dimensional graph introspection.
+    property AxisNameX : String read GetAxisNameX write SetAxisNameX;
+    property AxisNameY : String read GetAxisNameY write SetAxisNameY;
+    property AxisNameZ : String read GetAxisNameZ write SetAxisNameZ;
 
     (*
       controls the behavior for selecting plane processing order during
@@ -1201,6 +1231,13 @@ type
     //own neighbors and provider wrapping. Reshape restores one uniform unit
     //layout; the global WrapNeighbors setter still updates every pass.
     function ConfigurePassLayouts(const ALayouts: TWfcLatticeLayouts): TGraph;
+    //Atomically sets per-axis neighbor wrapping across the pipeline.
+    function SetWrapAxes(const AWrapX, AWrapY, AWrapZ: Boolean): TGraph;
+    //Sets semantic labels for the X, Y, and Z axes on the active pass (or
+    //all passes when called on the root before per-pass overrides).
+    function SetAxisNames(const AX, AY, AZ: String): TGraph;
+    //Returns the label registered for pass AIndex.
+    function PassLabelAt(const AIndex: Integer): String;
 
     (*
       adds a value to be used and returns the new rule group
@@ -4373,7 +4410,7 @@ var
 
   function ResolveAxis(const ACoordinate: TGraphCoordinate;
     const ASize: TGraphCoordinate; const ADelta: Integer;
-    out AResolved: Integer): Boolean;
+    const AWrapAxis: Boolean; out AResolved: Integer): Boolean;
   var
     LCoordinate, LDeltaRemainder, LMagnitude, LSize: Integer;
   begin
@@ -4386,7 +4423,7 @@ var
       raise EInvalidOperation.Create(
         'ResolveOffsetIndex::entry coordinate is outside its dimension');
 
-    if not FWrap then
+    if not AWrapAxis then
     begin
       if ADelta >= 0 then
       begin
@@ -4437,11 +4474,11 @@ begin
       [AEntryIndex]);
   LPosition := FEntries[AEntryIndex].Position;
   if (not ResolveAxis(LPosition.X, FDimension.Width,
-      AOffset.DeltaX, LX))
+      AOffset.DeltaX, FWrapX, LX))
     or (not ResolveAxis(LPosition.Y, FDimension.Height,
-      AOffset.DeltaY, LY))
+      AOffset.DeltaY, FWrapY, LY))
     or (not ResolveAxis(LPosition.Z, FDimension.Depth,
-      AOffset.DeltaZ, LZ)) then
+      AOffset.DeltaZ, FWrapZ, LZ)) then
     Exit(False);
   AResolvedIndex := CoordToIndex(TGraphCoordinate(LX),
     TGraphCoordinate(LY), TGraphCoordinate(LZ));
@@ -5158,11 +5195,11 @@ end;
 
 procedure TGraph.LinkNeighbors;
 begin
-  LinkNeighborsFor(FEntries, FDimension, FWrap);
+  LinkNeighborsFor(FEntries, FDimension, FWrapX, FWrapY, FWrapZ);
 end;
 
 procedure TGraph.LinkNeighborsFor(const AEntries: TGraphEntries;
-  const ADimension: TDimension; const AWrap: Boolean);
+  const ADimension: TDimension; const AWrapX, AWrapY, AWrapZ: Boolean);
 var
   LEntry: TGraphEntry;
   X, Y, Z: Integer;
@@ -5182,7 +5219,7 @@ begin
         if Y + 1 < ADimension.Height then
           LEntry[gdNorth] := AEntries[CoordToIndexFor(X, Y + 1, Z,
             ADimension.Width, ADimension.Height)]
-        else if AWrap then
+        else if AWrapY then
           LEntry[gdNorth] := AEntries[CoordToIndexFor(X, 0, Z,
             ADimension.Width, ADimension.Height)]
         else
@@ -5191,7 +5228,7 @@ begin
         if X + 1 < ADimension.Width then
           LEntry[gdEast] := AEntries[CoordToIndexFor(X + 1, Y, Z,
             ADimension.Width, ADimension.Height)]
-        else if AWrap then
+        else if AWrapX then
           LEntry[gdEast] := AEntries[CoordToIndexFor(0, Y, Z,
             ADimension.Width, ADimension.Height)]
         else
@@ -5200,7 +5237,7 @@ begin
         if Y > 0 then
           LEntry[gdSouth] := AEntries[CoordToIndexFor(X, Y - 1, Z,
             ADimension.Width, ADimension.Height)]
-        else if AWrap then
+        else if AWrapY then
           LEntry[gdSouth] := AEntries[CoordToIndexFor(
             X, ADimension.Height - 1, Z,
             ADimension.Width, ADimension.Height)]
@@ -5210,7 +5247,7 @@ begin
         if X > 0 then
           LEntry[gdWest] := AEntries[CoordToIndexFor(X - 1, Y, Z,
             ADimension.Width, ADimension.Height)]
-        else if AWrap then
+        else if AWrapX then
           LEntry[gdWest] := AEntries[CoordToIndexFor(
             ADimension.Width - 1, Y, Z,
             ADimension.Width, ADimension.Height)]
@@ -5220,7 +5257,7 @@ begin
         if Z + 1 < ADimension.Depth then
           LEntry[gdUp] := AEntries[CoordToIndexFor(X, Y, Z + 1,
             ADimension.Width, ADimension.Height)]
-        else if AWrap then
+        else if AWrapZ then
           LEntry[gdUp] := AEntries[CoordToIndexFor(X, Y, 0,
             ADimension.Width, ADimension.Height)]
         else
@@ -5229,7 +5266,7 @@ begin
         if Z > 0 then
           LEntry[gdDown] := AEntries[CoordToIndexFor(X, Y, Z - 1,
             ADimension.Width, ADimension.Height)]
-        else if AWrap then
+        else if AWrapZ then
           LEntry[gdDown] := AEntries[CoordToIndexFor(
             X, Y, ADimension.Depth - 1,
             ADimension.Width, ADimension.Height)]
@@ -5332,9 +5369,151 @@ begin
     RewindRandomStates;
 end;
 
-procedure TGraph.SetWrapNeighbors(const AValue: Boolean);
+function TGraph.GetWrapX: Boolean;
+begin
+  Result := GetActivePassGraph.FWrapX;
+end;
+
+function TGraph.GetWrapY: Boolean;
+begin
+  Result := GetActivePassGraph.FWrapY;
+end;
+
+function TGraph.GetWrapZ: Boolean;
+begin
+  Result := GetActivePassGraph.FWrapZ;
+end;
+
+function TGraph.GetAxisNameX: String;
+begin
+  Result := GetActivePassGraph.FAxisNameX;
+end;
+
+function TGraph.GetAxisNameY: String;
+begin
+  Result := GetActivePassGraph.FAxisNameY;
+end;
+
+function TGraph.GetAxisNameZ: String;
+begin
+  Result := GetActivePassGraph.FAxisNameZ;
+end;
+
+procedure TGraph.SetWrapX(const AValue: Boolean);
+begin
+  SetWrapAxes(AValue, WrapY, WrapZ);
+end;
+
+procedure TGraph.SetWrapY(const AValue: Boolean);
+begin
+  SetWrapAxes(WrapX, AValue, WrapZ);
+end;
+
+procedure TGraph.SetWrapZ(const AValue: Boolean);
+begin
+  SetWrapAxes(WrapX, WrapY, AValue);
+end;
+
+procedure TGraph.SetAxisNameX(const AValue: String);
+begin
+  SetAxisNames(AValue, AxisNameY, AxisNameZ);
+end;
+
+procedure TGraph.SetAxisNameY(const AValue: String);
+begin
+  SetAxisNames(AxisNameX, AValue, AxisNameZ);
+end;
+
+procedure TGraph.SetAxisNameZ(const AValue: String);
+begin
+  SetAxisNames(AxisNameX, AxisNameY, AValue);
+end;
+
+function TGraph.SetWrapAxes(const AWrapX, AWrapY, AWrapZ: Boolean): TGraph;
 var
   I: Integer;
+  LAllWrap: Boolean;
+begin
+  if Assigned(FPassRoot) then
+  begin
+    FPassRoot.SetWrapAxes(AWrapX, AWrapY, AWrapZ);
+    Exit(Self);
+  end;
+  if FInitializingPass then
+    raise EInvalidOperation.Create(
+      'SetWrapAxes::cannot change pipeline settings during pass initialization');
+  if FRunning then
+    raise EInvalidOperation.Create(
+      'SetWrapAxes::cannot relink the graph while it is running');
+
+  EnsureInitialPass;
+  LAllWrap := AWrapX and AWrapY and AWrapZ;
+  FWrap := LAllWrap;
+  FWrapX := AWrapX;
+  FWrapY := AWrapY;
+  FWrapZ := AWrapZ;
+  FLayout.Wrap := LAllWrap;
+  for I := 0 to Pred(FPasses.Count) do
+  begin
+    FPasses[I].FWrap := LAllWrap;
+    FPasses[I].FWrapX := AWrapX;
+    FPasses[I].FWrapY := AWrapY;
+    FPasses[I].FWrapZ := AWrapZ;
+    FPasses[I].FLayout.Wrap := LAllWrap;
+    FPasses[I].LinkNeighbors;
+  end;
+  Result := Self;
+end;
+
+function TGraph.SetAxisNames(const AX, AY, AZ: String): TGraph;
+var
+  LX, LY, LZ: String;
+  I: Integer;
+begin
+  LX := Trim(AX);
+  LY := Trim(AY);
+  LZ := Trim(AZ);
+  if LX = '' then LX := 'x';
+  if LY = '' then LY := 'y';
+  if LZ = '' then LZ := 'z';
+  if Assigned(FPassRoot) then
+  begin
+    if FPassRoot.FRunning then
+      raise EInvalidOperation.Create(
+        'SetAxisNames::cannot rename axes while the graph is running');
+    FAxisNameX := LX;
+    FAxisNameY := LY;
+    FAxisNameZ := LZ;
+    Exit(Self);
+  end;
+  if FRunning then
+    raise EInvalidOperation.Create(
+      'SetAxisNames::cannot rename axes while the graph is running');
+  EnsureInitialPass;
+  FAxisNameX := LX;
+  FAxisNameY := LY;
+  FAxisNameZ := LZ;
+  for I := 0 to Pred(FPasses.Count) do
+  begin
+    FPasses[I].FAxisNameX := LX;
+    FPasses[I].FAxisNameY := LY;
+    FPasses[I].FAxisNameZ := LZ;
+  end;
+  Result := Self;
+end;
+
+function TGraph.PassLabelAt(const AIndex: Integer): String;
+begin
+  if Assigned(FPassRoot) then
+    Exit(FPassRoot.PassLabelAt(AIndex));
+  EnsureInitialPass;
+  if (AIndex < 0) or (AIndex >= FPasses.Count) then
+    raise ERangeError.CreateFmt(
+      'PassLabelAt::pass index out of bounds [%d]', [AIndex]);
+  Result := PassLabelFromIndex(AIndex);
+end;
+
+procedure TGraph.SetWrapNeighbors(const AValue: Boolean);
 begin
   if Assigned(FPassRoot) then
   begin
@@ -5347,16 +5526,7 @@ begin
   if FRunning then
     raise EInvalidOperation.Create(
       'SetWrapNeighbors::cannot relink the graph while it is running');
-
-  EnsureInitialPass;
-  FWrap := AValue;
-  FLayout.Wrap := AValue;
-  for I := 0 to Pred(FPasses.Count) do
-  begin
-    FPasses[I].FWrap := AValue;
-    FPasses[I].FLayout.Wrap := AValue;
-    FPasses[I].LinkNeighbors;
-  end;
+  SetWrapAxes(AValue, AValue, AValue);
 end;
 
 procedure TGraph.CopyValuesFrom(const ASource: TGraph);
@@ -6229,8 +6399,8 @@ begin
 end;
 
 procedure TGraph.BuildStorage(const AWidth, AHeight,
-  ADepth: TGraphCoordinate; const AWrap: Boolean; out AEntries: TGraphEntries;
-  out APlanes: TPlanes);
+  ADepth: TGraphCoordinate; const AWrapX, AWrapY, AWrapZ: Boolean;
+  out AEntries: TGraphEntries; out APlanes: TPlanes);
 var
   LEntry: TGraphEntry;
   LEntries: TGraphEntries;
@@ -6287,7 +6457,7 @@ begin
 
       //Prepare only the requested topology. Neighbor hooks must see each
       //direction once, never the old wrap mode followed by a corrective link.
-      LinkNeighborsFor(LEntries, LDimension, AWrap);
+      LinkNeighborsFor(LEntries, LDimension, AWrapX, AWrapY, AWrapZ);
     end;
 
     AEntries := LEntries;
@@ -6309,7 +6479,7 @@ begin
   Result := Self;
   LEntries := nil;
   LPlanes := nil;
-  BuildStorage(AWidth, AHeight, ADepth, FWrap, LEntries, LPlanes);
+  BuildStorage(AWidth, AHeight, ADepth, FWrapX, FWrapY, FWrapZ, LEntries, LPlanes);
   try
     LOldEntries := FEntries;
     LOldPlanes := FPlanes;
@@ -6370,7 +6540,7 @@ begin
     try
       for I := 0 to Pred(FPasses.Count) do
         FPasses[I].BuildStorage(AWidth, AHeight, ADepth,
-          FWrap, LEntries[I], LPlanes[I]);
+          FWrapX, FWrapY, FWrapZ, LEntries[I], LPlanes[I]);
     finally
       FInitializingPass := False;
     end;
@@ -6388,6 +6558,9 @@ begin
       FPasses[I].FDimension.Depth := ADepth;
       FPasses[I].FLayout := LLayouts[I];
       FPasses[I].FWrap := FWrap;
+      FPasses[I].FWrapX := FWrapX;
+      FPasses[I].FWrapY := FWrapY;
+      FPasses[I].FWrapZ := FWrapZ;
     end;
 
     FDimension.Width := AWidth;
@@ -6450,7 +6623,8 @@ begin
     try
       for I := 0 to Pred(FPasses.Count) do
         FPasses[I].BuildStorage(LLayouts[I].Cells.X, LLayouts[I].Cells.Y,
-          LLayouts[I].Cells.Z, LLayouts[I].Wrap, LEntries[I], LPlanes[I]);
+          LLayouts[I].Cells.Z, LLayouts[I].Wrap, LLayouts[I].Wrap,
+          LLayouts[I].Wrap, LEntries[I], LPlanes[I]);
     finally
       FInitializingPass := False;
     end;
@@ -6468,10 +6642,16 @@ begin
       FPasses[I].FDimension.Depth := LLayouts[I].Cells.Z;
       FPasses[I].FLayout := LLayouts[I];
       FPasses[I].FWrap := LLayouts[I].Wrap;
+      FPasses[I].FWrapX := LLayouts[I].Wrap;
+      FPasses[I].FWrapY := LLayouts[I].Wrap;
+      FPasses[I].FWrapZ := LLayouts[I].Wrap;
     end;
     FDimension := FPasses[0].FDimension;
     FLayout := LLayouts[0];
     FWrap := FLayout.Wrap;
+    FWrapX := FWrap;
+    FWrapY := FWrap;
+    FWrapZ := FWrap;
     for I := 0 to Pred(FPasses.Count) do
     begin
       LOldPlanes[I].Free;
@@ -9780,6 +9960,12 @@ begin
   FPassLookup := TPassLookup.Create;
   FMode := rmBottomUp;
   FWrap := True;
+  FWrapX := True;
+  FWrapY := True;
+  FWrapZ := True;
+  FAxisNameX := 'x';
+  FAxisNameY := 'y';
+  FAxisNameZ := 'z';
   FLayout := LegacyGraphLayout(0, 0, 0, FWrap);
   FCurPassIndex := 0;
   FCurPass := '';
@@ -9817,6 +10003,12 @@ begin
   FSeedInitialized := True;
   FMode := ARoot.FMode;
   FWrap := ARoot.FWrap;
+  FWrapX := ARoot.FWrapX;
+  FWrapY := ARoot.FWrapY;
+  FWrapZ := ARoot.FWrapZ;
+  FAxisNameX := ARoot.FAxisNameX;
+  FAxisNameY := ARoot.FAxisNameY;
+  FAxisNameZ := ARoot.FAxisNameZ;
   FLayout.Wrap := FWrap;
 
   if APassIndex > 0 then
